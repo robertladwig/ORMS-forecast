@@ -117,12 +117,22 @@ build_hindcast_targets <- function(raw, nml_file, site_id, first_date, last_date
                                    metric_depths, mix_depths, mix_threshold,
                                    obs_sd = 0.25, n_draws = 500){
 
+  # one numeric value per day and depth: numbers stored as text become numeric,
+  # missing or non-numeric values are dropped, sub-daily or duplicate rows are averaged
   temp <- raw |>
-    dplyr::filter(variable == "temperature", !is.na(observation)) |>
-    dplyr::mutate(datetime = lubridate::as_datetime(datetime),
-                  date = as.Date(datetime),
-                  depth = as.numeric(depth)) |>
-    dplyr::filter(date >= first_date, date <= last_date) |>
+    dplyr::filter(variable == "temperature") |>
+    dplyr::mutate(date = as.Date(lubridate::as_datetime(datetime)),
+                  depth = suppressWarnings(as.numeric(depth)),
+                  observation = suppressWarnings(as.numeric(observation))) |>
+    dplyr::filter(is.finite(observation), is.finite(depth),
+                  date >= first_date, date <= last_date) |>
+    dplyr::summarise(observation = mean(observation), n_raw = dplyr::n(), .by = c(date, depth)) |>
+    dplyr::mutate(datetime = lubridate::as_datetime(date), variable = "temperature")
+  if(any(temp$n_raw > 1)){
+    message("Step 3: ", sum(temp$n_raw > 1), " day-depths had more than one value and were averaged.")
+  }
+  temp <- temp |>
+    dplyr::select(-n_raw) |>
     dplyr::arrange(depth, date) |>
     dplyr::group_by(depth) |>
     dplyr::mutate(gap_filled = flag_linear_runs(observation)) |>
@@ -145,13 +155,16 @@ build_hindcast_targets <- function(raw, nml_file, site_id, first_date, last_date
     dplyr::group_by(datetime) |>
     dplyr::filter(dplyr::n_distinct(depth) == length(metric_depths)) |>
     dplyr::arrange(depth, .by_group = TRUE) |>
-    dplyr::group_modify(~ {
+    dplyr::group_modify(~ tryCatch({
       m <- core_metrics(.x$observation, .x$depth, cut$depth, cut$area)
       rho <- rLakeAnalyzer::water.density(.x$observation[match(mix_depths, .x$depth)])
       m$delta_rho <- rho[2] - rho[1]
       m$prob_mixed_density <- as.numeric(m$delta_rho < mix_threshold)
       m
-    }) |>
+    }, error = function(e){
+      message("Step 3: no metrics for ", format(.y$datetime), " (", conditionMessage(e), ")")
+      tibble::tibble()
+    })) |>
     dplyr::ungroup() |>
     tidyr::pivot_longer(-datetime, names_to = "variable", values_to = "observation") |>
     dplyr::mutate(depth = NA_real_)
