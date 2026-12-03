@@ -67,11 +67,24 @@ get_raw_targets <- function(lake_directory, raw_file, site_id,
     if(min(as.Date(tmp$datetime), na.rm = TRUE) < as.Date("2024-01-01")) raw <- tmp
   }
   if(is.null(raw)){
-    s3 <- arrow::s3_bucket(paste0(bucket, "/", site_id), endpoint_override = endpoint, anonymous = TRUE)
+    file_name <- paste0(site_id, "-targets-insitu.csv")
+    url <- paste0("https://", endpoint, "/", bucket, "/", site_id, "/", file_name)
     raw <- tryCatch(
-      arrow::open_dataset(s3$path(paste0(site_id, "-targets-insitu.csv")), format = "csv") |> dplyr::collect(),
-      error = function(e) stop("Could not read the targets file from OSN (", conditionMessage(e), ").\n",
-                               "Download it with FLAREr::flare_get_file() as in reforecast.R and save it as ", raw_file))
+      # 1. public HTTPS read (the bucket allows anonymous reads)
+      readr::read_csv(url, show_col_types = FALSE),
+      error = function(e1) tryCatch({
+        # 2. anonymous S3 read of the single file through arrow
+        s3 <- arrow::s3_bucket(paste0(bucket, "/", site_id), endpoint_override = endpoint, anonymous = TRUE)
+        stream <- s3$OpenInputStream(file_name)
+        on.exit(stream$close())
+        arrow::read_csv_arrow(stream) |> as.data.frame()
+      }, error = function(e2) stop(
+        "Could not read ", url, "\n  (", conditionMessage(e1), ")\n",
+        "Download it with FLAREr::flare_get_file() as in reforecast.R and save it as ", raw_file)))
+  }
+  if(min(as.Date(raw$datetime), na.rm = TRUE) >= as.Date("2024-01-01")){
+    stop("The targets file starts on ", min(as.Date(raw$datetime), na.rm = TRUE),
+         ", not in 2021. Get the 2021-2023 file from OSN and save it as ", raw_file)
   }
   dir.create(dirname(raw_file), recursive = TRUE, showWarnings = FALSE)
   readr::write_csv(raw, raw_file)
