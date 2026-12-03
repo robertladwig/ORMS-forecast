@@ -1,94 +1,67 @@
+# trapezoidal integral of y over x (x = depth axis first)
+.trapz <- function(x, y) sum(diff(x) * (head(y, -1) + tail(y, -1)) / 2)
+
+# Mixing metrics of one temperature profile.
+# Definitions of Ws, M1, M2 and lambda follow SchmidtR (R/core.R, .moments()):
+#   rho_hat = (1/V) int rho A dz                    volume-mean density
+#   C1      = (1/V) int (rho - rho_hat)(z - z_v)   A dz
+#   C2      = (1/V) int (rho - rho_hat)(z - z_v)^2 A dz
+#   Ws      = g * zhat * C1,  zhat = V / A0         Schmidt stability (J m-2)
+#   M1      = g * C1 / rho_hat                      (m2 s-2)
+#   M2      = g * C2 / rho_hat                      (m3 s-2)
+#   lambda  = C2 / C1 = M2 / M1                     (m)
 core_metrics <- function(in_temp, in_depth_temp, in_depth_area, in_area, dz = 0.1,
                          g = 9.81){
 
-  max_depth <- max(in_depth_area, in_depth_temp, na.rm = T)
+  max_depth <- max(in_depth_area, in_depth_temp, na.rm = TRUE)
 
+  # regular depth grid, z positive downward from the surface
   depth <- seq(0, max_depth, by = dz)
 
   area <- approx(x = in_depth_area, y = in_area, xout = depth, method = 'linear', rule = 2)$y
-
   temp <- approx(x = in_depth_temp, y = in_temp, xout = depth, method = 'linear', rule = 2)$y
-
   temp <- zoo::na.approx(temp)
-  # ---- Center of Volume ----
-  # z_v = (∫ z A dz) / (∫ A dz)
-  V = pracma::trapz(area, depth) * (-1)
-  z_v = (-1) * pracma::trapz(depth * area, depth) / V
 
-  rho = rLakeAnalyzer::water.density(temp)
+  rho <- rLakeAnalyzer::water.density(temp)
 
-  # ---- Center of Gravity ----
-  # z_g(t) = (∫ z rho A dz) / (∫ rho A dz)
-  mass = pracma::trapz(rho * area, depth) * (-1)
-  z_g = (-1) * pracma::trapz(depth * rho * area, depth) / mass
+  # ---- Basin geometry ----
+  V    <- .trapz(depth, area)                  # volume
+  z_v  <- .trapz(depth, depth * area) / V      # centre of volume
+  A0   <- area[1]                              # surface area
+  zhat <- V / A0                               # mean depth
 
-  # ---- Mean density ----
-  # rho_mean(t) = (∫ rho A dz) / (∫ A dz)
-  rho_mean = mass / V
+  # ---- Density moments ----
+  rho_hat <- .trapz(depth, rho * area) / V
+  rho_p   <- rho - rho_hat
+  z_p     <- depth - z_v
 
-  # ---- Mean depth ----
-  # z_mean = (∫ A dz) / A
-  z_mean= V/max(area)
+  C1 <- .trapz(depth, rho_p * z_p   * area) / V
+  C2 <- .trapz(depth, rho_p * z_p^2 * area) / V
 
-  # ---- Schmidt stability ----
-  # Ws = gˆzρ(zg − zv )
-  Ws = g * z_mean * rho_mean * (z_g - z_v)
+  Ws     <- g * zhat * C1
+  M1     <- g * C1 / rho_hat
+  M2     <- g * C2 / rho_hat
+  lambda <- C2 / C1
 
-  # ---- Metalimnion thickness ----
-  meta_depths <- rLakeAnalyzer::meta.depths(wtr = temp, depths = depth)
-  delta_meta_depths = meta_depths[2] - meta_depths[1]
+  # ---- Correlation of density and depth (volume-weighted) ----
+  sigma_rho <- sqrt(.trapz(depth, rho_p^2 * area) / V)
+  sigma_z   <- sqrt(.trapz(depth, z_p^2   * area) / V)
+  eta <- C1 / (sigma_rho * sigma_z)
 
+  # ---- Buoyancy variance (volume-weighted) ----
+  b_z   <- -g * rho_p / rho_hat
+  b_var <- .trapz(depth, b_z^2 * area) / V
 
-  w <- area * dz
-  w <- w / sum(w)
-
-
-  rho_hat <- sum(w * rho)
-  z_v_w     <- sum(w * depth)
-
-  # volume-weighted covariance
-  covV <- sum(w * (rho - rho_hat) * (depth - z_v_w))
-  covV <- sum(w * (rho - rho_mean) * (depth - z_v))
-
-  # deviations from mean
-  rho_p = rho - rho_mean
-  z_p = depth - z_v
-
-  # moments
-  M1 = sum(w * rho_p * z_p)
-  M2 = sum(w * rho_p * z_p^2)
-
-  # variances
-  sigma_rho = sqrt(sum(w * rho_p^2))
-  sigma_z = sqrt(sum(w * z_p^2))
-
-  # cauchy-schwartz?
-  eta <- M1 / (sigma_rho * sigma_z)
-
-  # moment ratio
-  m_ratio = M2 / M1
-
-  # print(z_v)
-  # print(z_g)
-  # print(z_mean)
-  # print(rho_mean)
-  # print(Ws)
-
+  # ---- Position and sharpness of the gradient ----
   z_therm <- rLakeAnalyzer::thermo.depth(wtr = temp, depths = depth)
-  z_n2 <- rLakeAnalyzer::center.buoyancy(wtr = temp, depths = depth)
-
-  n2 <- rLakeAnalyzer::buoyancy.freq(wtr = temp, depths = depth)
-  n2_max = max(n2, na.rm = T)
-
-  b_z <- - 9.81 * (rho - rho_mean)/(rho_mean)
-  # ---- Center of Gravity ----
-  # z_g(t) = (∫ z rho A dz) / (∫ rho A dz)
-  b_var <- sum(w *b_z**2)
-
+  z_n2    <- rLakeAnalyzer::center.buoyancy(wtr = temp, depths = depth)
+  n2      <- rLakeAnalyzer::buoyancy.freq(wtr = temp, depths = depth)
+  n2_max  <- max(n2, na.rm = TRUE)
 
   return(data.frame(Ws = Ws,
-              M1 = M1, M2 = M2, eta = eta, m_ratio = m_ratio, z_therm = z_therm,
-              z_n2 = z_n2, n2_max = n2_max, b_var = b_var))
+                    M1 = M1, M2 = M2, eta = eta, lambda = lambda,
+                    z_therm = z_therm, z_n2 = z_n2, n2_max = n2_max,
+                    b_var = b_var))
 
 }
 
@@ -107,11 +80,31 @@ get_nml_morphometry <- function(nml_file){
   list(H = get_value("H"), A = get_value("A"))
 }
 
-add_metrics <- function(use_s3, site_id, forecast_start_datetime, sim_name, bucket, endpoint, local_dir, nml_file){
+# Cut the hypsography at max_depth (interpolating the area there), so that
+# metrics computed on a partial profile use the matching part of the basin.
+truncate_hypsography <- function(depth_area, area, max_depth){
+  o <- order(depth_area); depth_area <- depth_area[o]; area <- area[o]
+  keep <- depth_area < max_depth
+  list(depth = c(depth_area[keep], max_depth),
+       area  = c(area[keep], approx(depth_area, area, xout = max_depth, rule = 2)$y))
+}
+
+# metric_depths: NULL = use every modelled depth (live forecasts);
+#                a vector (e.g. c(1, 2, 3, 4)) = only those depths, with the
+#                hypsography cut at the deepest one (hindcast evaluation).
+# mix_depths:    top and bottom depth of the density test for prob_mixed_density.
+# mix_threshold: density difference (kg m-3) below which a member counts as mixed.
+add_metrics <- function(use_s3, site_id, forecast_start_datetime, sim_name, bucket, endpoint, local_dir, nml_file,
+                        metric_depths = NULL, mix_depths = c(0.5, 5.0), mix_threshold = 0.1){
 
   morphometry <- get_nml_morphometry(nml_file)
   in_area <- morphometry$A
   in_depth_area <- max(morphometry$H) - morphometry$H
+  if(!is.null(metric_depths)){
+    hyps <- truncate_hypsography(in_depth_area, in_area, max(metric_depths))
+    in_depth_area <- hyps$depth
+    in_area <- hyps$area
+  }
 
   if(use_s3){
     s3 <- arrow::s3_bucket(paste0(bucket, "/site_id=", site_id),
@@ -127,12 +120,16 @@ add_metrics <- function(use_s3, site_id, forecast_start_datetime, sim_name, buck
            reference_date == ref_date) |>
     collect() |>
     mutate(datetime = lubridate::as_datetime(datetime),
-           site_id = site_id)
+           site_id = site_id) |>
+    # drop metrics from an earlier call, so running add_metrics() twice
+    # replaces them instead of duplicating them
+    filter(!(variable %in% c("prob_mixed_density", "Ws", "M1", "M2", "eta", "lambda",
+                             "m_ratio", "z_therm", "z_n2", "n2_max", "b_var")))
 
   # Calculate probability of being mixed
-  min_depth <- 0.5
-  max_depth <- 5.0
-  threshold <- 0.1
+  min_depth <- mix_depths[1]
+  max_depth <- mix_depths[2]
+  threshold <- mix_threshold
 
   # implementation of physical mixing metrics -------------------------------
 
@@ -140,7 +137,9 @@ add_metrics <- function(use_s3, site_id, forecast_start_datetime, sim_name, buck
   # datetime =  the datetime that the forecast applies.
   # reference_datetime = start of the 14-day ahead forecast
 
-  physics_forecast <- forecast_df %>% filter(variable == "temperature") %>%
+  physics_forecast <- forecast_df %>%
+    filter(variable == "temperature",
+           is.null(metric_depths) | depth %in% metric_depths) %>%
     group_by(datetime, reference_datetime, parameter, model_id, pub_datetime) %>%
     group_modify(~ {
 

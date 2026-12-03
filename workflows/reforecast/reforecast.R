@@ -14,6 +14,7 @@ Sys.setenv("AWS_DEFAULT_REGION" = "amnh1",
 run_name <- "reforecast_v1"
 config_flare_file <- "configure_flare_glm.yml"
 starting_index <- 1 #260
+lake_directory = '.'
 source(file.path(lake_directory, "workflows", "glm_flare_v4", "add_metrics.R"))
 source(file.path(lake_directory, "workflows", "reforecast", "generate_forecast_score_arrow.R"))
 
@@ -21,7 +22,13 @@ source(file.path(lake_directory, "workflows", "reforecast", "generate_forecast_s
 
 config_set_name <- "glm_flare_v4"
 site <- "ORMS"
-configure_run_file <- "configure_run.yml"
+# Never write into configure_run.yml: the daily GitHub Action reads it.
+# The hindcast works on its own copy instead.
+configure_run_file <- "configure_run_reforecast.yml"
+if(!file.exists(file.path(lake_directory, "configuration", "glm_flare_v4", configure_run_file))){
+  file.copy(file.path(lake_directory, "configuration", "glm_flare_v4", "configure_run.yml"),
+            file.path(lake_directory, "configuration", "glm_flare_v4", configure_run_file))
+}
 use_s3 <- TRUE
 experiments <- "ncep"
 lake_directory <- here::here()
@@ -101,7 +108,6 @@ for(i in starting_index:nrow(sims)){
 
   yaml::write_yaml(run_config, file = file.path(lake_directory, "restart", site, sim_names, configure_run_file))
 
-  configure_run_file <- "configure_run.yml"
   config <- FLAREr:::set_up_simulation(configure_run_file,lake_directory, config_set_name = config_set_name, clean_start = reset_run)
 
   if(i == 1){
